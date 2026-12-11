@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""今彩539 API — clean-room reimplementation of the public 539 endpoints
+from the uploaded Manus bundle.
+
+Deliberately excludes the original bundle's OAuth, admin metrics,
+storage proxy and Google Drive proxy routes: those need Manus secrets /
+a database and are not safe to expose as a public API.
+
+Stdlib only. Run:  python3 server.py   (PORT/HOST env optional)
+"""
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
+
+TAIPEI = ZoneInfo("Asia/Taipei")
+BASE = Path(__file__).resolve().parent
+CACHE_FILE = BASE / "cache.json"
+UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
+
+LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
+PILIO_URL = "https://www.pilio.idv.tw/lto539/list.asp"
+BACKUP_URL = os.environ.get(
+    "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
+)
+
+
+def fetch(url, accept="text/html,application/xhtml+xml"):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def strip_tags(html):
+    text = re.sub(r"<script[\s\S]*?</script>", " ", html, flags=re.I)
+    text = re.sub(r"<style[\s\S]*?</style>", " ", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = text.replace("&nbsp;", " ").replace("&#160;", " ").replace("&amp;", "&")
+    return re.sub(r"\s+", " ", text)
+
+
+def valid_numbers(numbers):
+    return (
+        len(numbers) == 5
+        and len(set(numbers)) == 5
+        and all(isinstance(n, int) and 1 <= n <= 39 for n in numbers)
+    )
+
+
+def parse_lottery_com(html):
+    text = strip_tags(html)
+    pattern = re.compile(
+        r"(\d{3})/(\d{1,2})/(\d{1,2})\s*(\d{9})\s*頭獎\s*[:：]\s*(\d+)\s*([0-3]\d(?:\s*[0-3]\d){4})"
+    )
+    by_date = {}
+    for roc, month, day, issue, head_count, raw in pattern.findall(text):
+        numbers = [int(n) for n in re.findall(r"\d{2}", raw)]
+        if not valid_numbers(numbers):
+            continue
+        date = f"{int(roc) + 1911}/{int(month):02d}/{int(day):02d}"
+        by_date[date] = {
+            "issue": issue,
+            "date": date,
+            "numbers": sorted(numbers),
+            "head": {"amount": 8000000, "count": int(head_count)},
+        }
+    return sorted(by_date.values(), key=lambda d: d["date"], reverse=True)
+
+
+def parse_pilio(html, year=None):
+    year = year or datetime.now(TAIPEI).year
+    text = strip_tags(html).replace("，", ",").replace("、", ",")
+    date_pattern = re.compile(r"(?<!\d)(0?[1-9]|1[0-2])\s*/\s*(0?[1-9]|[12]\d|3[01])(?=\s|$)")
+    matches = list(date_pattern.finditer(text))
+    draws = []
+    for i, match in enumerate(matches):
+        start = match.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        section = re.sub(r"^\s*\d{2}\s*\([^)]*\)\s*", " ", text[start:end])
+        numbers = [
+            int(n)
+            for n in re.findall(r"(?:^|\D)(0?[1-9]|[12]\d|3[0-9])(?=\D|$)", section)
+        ][:5]
+        if not valid_numbers(numbers):
+            continue
+        month, day = int(match.group(1)), int(match.group(2))
+        # January pages can still list late-December draws.
+        y = year - 1 if month == 12 and datetime.now(TAIPEI).month == 1 else year
+        draws.append({"date": f"{y}/{month:02d}/{day:02d}", "numbers": sorted(numbers)})
+    # de-dupe, newest first
+    by_date = {d["date"]: d for d in draws}
+    return sorted(by_date.values(), key=lambda d: d["date"], reverse=True)
+
+
+def fetch_backup(date_iso):
+    url = f"{BACKUP_URL}?date={date_iso}&_={int(time.time() * 1000)}"
+    payload = json.loads(fetch(url, accept="application/json"))
+    draws = []
+    for row in payload.get("data", []) if isinstance(payload, dict) else []:
+        m = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", str(row.get("開獎日期", "")).strip())
+        if not m:
+            continue
+        numbers = []
+        for i in range(1, 6):
+            try:
+                numbers.append(int(str(row.get(f"號碼{i}", ""))))
+            except ValueError:
+                numbers = []
+                break
+        if not valid_numbers(numbers):
+            continue
+        draws.append(
+            {
+                "issue": str(row.get("期別", "")) or None,
+                "date": f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}",
+                "numbers": sorted(numbers),
+            }
+        )
+    return draws
+
+
+def expected_draw_date(now=None):
+    now = now or datetime.now(TAIPEI)
+    candidate = now.date()
+    if (now.hour, now.minute) < (20, 30):
+        candidate -= timedelta(days=1)
+    while candidate.weekday() == 6:  # Sunday: no 539 draw
+        candidate -= timedelta(days=1)
+    return candidate.strftime("%Y/%m/%d")
+
+
+class Store:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.draws = []
+        self.source = "cache"
+        self.updated_at = 0
+        self.error = None
+        try:
+            data = json.loads(CACHE_FILE.read_text("utf-8"))
+            self.draws = data.get("draws", [])
+            self.updated_at = data.get("updatedAt", 0) / 1000
+            self.source = data.get("source", "cache")
+        except Exception:
+            pass
+
+    def refresh(self, force=False):
+        with self.lock:
+            fresh_enough = time.time() - self.updated_at < 600
+            latest_ok = self.draws and self.draws[0]["date"] == expected_draw_date()
+            if not force and fresh_enough and latest_ok:
+                return
+            candidates, errors = [], []
+            for name, fn in [
+                ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
+                ("pilio.idv.tw", lambda: parse_pilio(fetch(PILIO_URL))),
+                (
+                    "taicai539-backup",
+                    lambda: fetch_backup(expected_draw_date().replace("/", "-")),
+                ),
+            ]:
+                try:
+                    draws = fn()
+                    if draws:
+                        candidates.append((name, draws))
+                    else:
+                        errors.append(f"{name}: no valid draws")
+                except Exception as exc:  # noqa: BLE001 - report per-source
+                    errors.append(f"{name}: {exc}")
+            if not candidates:
+                self.error = "; ".join(errors)
+                return
+            # Merge every source; richer records (issue/head) win per date.
+            merged = {d["date"]: d for d in self.draws}
+            for _name, draws in reversed(candidates):
+                for draw in draws:
+                    prev = merged.get(draw["date"], {})
+                    merged[draw["date"]] = {**prev, **{k: v for k, v in draw.items() if v}}
+            self.draws = sorted(merged.values(), key=lambda d: d["date"], reverse=True)
+            self.source = candidates[0][0]
+            self.updated_at = time.time()
+            self.error = "; ".join(errors) or None
+            try:
+                CACHE_FILE.write_text(
+                    json.dumps(
+                        {
+                            "draws": self.draws,
+                            "source": self.source,
+                            "updatedAt": int(self.updated_at * 1000),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "utf-8",
+                )
+            except Exception:
+                pass
+
+
+STORE = Store()
+
+
+def as_strings(draws):
+    return [
+        {**d, "numbers": [f"{n:02d}" for n in d["numbers"]]} for d in draws
+    ]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "Lottery539/1.0"
+
+    def log_message(self, fmt, *args):
+        print(f"{self.address_string()} {fmt % args}")
+
+    def send_json(self, payload, status=200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path, query = parsed.path.rstrip("/") or "/", parse_qs(parsed.query)
+
+        if path == "/":
+            return self.send_json(
+                {
+                    "name": "今彩539 API",
+                    "endpoints": [
+                        "/api/health",
+                        "/api/539/latest",
+                        "/api/539/daily_cash",
+                        "/api/539/draws_synced",
+                        "/api/539/lottery_com",
+                        "/api/539/pilio",
+                        "/api/draws?date=YYYY-MM-DD",
+                    ],
+                }
+            )
+        if path == "/api/health":
+            return self.send_json({"ok": True, "timestamp": int(time.time() * 1000)})
+
+        if path in ("/api/539/lottery_com", "/api/539/pilio"):
+            try:
+                if path.endswith("lottery_com"):
+                    draws, source = parse_lottery_com(fetch(LOTTERY_COM_URL)), "lottery.com.tw"
+                else:
+                    draws, source = parse_pilio(fetch(PILIO_URL)), "pilio.idv.tw"
+            except Exception as exc:  # noqa: BLE001
+                return self.send_json({"error": str(exc)}, 502)
+            if not draws:
+                return self.send_json({"error": f"{source} returned no valid 539 draws"}, 502)
+            return self.send_json({"draws": as_strings(draws), "source": source})
+
+        if path == "/api/draws":
+            date = (query.get("date") or [""])[0]
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+                return self.send_json({"error": "date must use YYYY-MM-DD"}, 400)
+            STORE.refresh()
+            want = date.replace("-", "/")
+            rows = [d for d in STORE.draws if d["date"] == want]
+            return self.send_json(
+                {
+                    "success": bool(rows),
+                    "data": [
+                        {
+                            "期別": d.get("issue"),
+                            "開獎日期": d["date"].replace("/", "-"),
+                            **{f"號碼{i+1}": str(n) for i, n in enumerate(d["numbers"])},
+                        }
+                        for d in rows
+                    ],
+                },
+                200 if rows else 404,
+            )
+
+        if path in ("/api/539/latest", "/api/539/daily_cash", "/api/539/draws_synced"):
+            STORE.refresh(force=query.get("refresh") == ["1"])
+            if not STORE.draws:
+                return self.send_json(
+                    {"status": "syncing", "expectedDate": expected_draw_date(), "error": STORE.error},
+                    503,
+                )
+            if path == "/api/539/daily_cash":
+                return self.send_json({"draws": as_strings(STORE.draws), "source": STORE.source})
+            if path == "/api/539/draws_synced":
+                return self.send_json(
+                    {
+                        "draws": as_strings(STORE.draws),
+                        "syncedAt": int(STORE.updated_at * 1000),
+                        "source": STORE.source,
+                    }
+                )
+            expected = expected_draw_date()
+            latest = STORE.draws[0]
+            draws = STORE.draws
+            dates = (query.get("dates") or [""])[0]
+            since = (query.get("since") or [""])[0].replace("-", "/")
+            if dates:
+                wanted = {d.strip().replace("-", "/") for d in dates.split(",")}
+                draws = [d for d in draws if d["date"] in wanted]
+            elif since:
+                draws = [d for d in draws if d["date"] > since or d["date"] == latest["date"]]
+            payload = {
+                "latest": latest,
+                "draws": draws,
+                "source": STORE.source,
+                "expectedDate": expected,
+                "isCurrent": latest["date"] == expected,
+                "updatedAt": int(STORE.updated_at * 1000),
+                "syncStatus": "ok" if latest["date"] == expected else "syncing",
+                "error": STORE.error,
+            }
+            if query.get("includeDates") == ["1"]:
+                payload["availableDates"] = [d["date"] for d in STORE.draws]
+            return self.send_json(payload, 200 if latest["date"] == expected else 503)
+
+        return self.send_json({"error": "not found", "path": path}, 404)
+
+
+if __name__ == "__main__":
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8539"))
+    STORE.refresh()
+    print(f"[539] listening on http://{host}:{port}  latest={STORE.draws[0] if STORE.draws else None}")
+    ThreadingHTTPServer((host, port), Handler).serve_forever()

@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: lottery539-api
+    runtime: python
+    plan: free
+    buildCommand: "true"
+    startCommand: "HOST=0.0.0.0 python3 server.py"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
