@@ -32,6 +32,15 @@ BACKUP_URL = os.environ.get(
     "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
 )
 
+# App version config served at /api/app/version for in-app update prompts.
+APP_VERSION = {
+    "latestVersionCode": 46,
+    "latestVersionName": "1.2.0",
+    "minimumVersionCode": 45,
+    "updateUrl": "https://play.google.com/store/apps/details?id=com.lottery539.app",
+    "message": "新增版本更新提示與穩定性改善",
+}
+
 
 def fetch(url, accept="text/html,application/xhtml+xml"):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
@@ -246,6 +255,7 @@ class Handler(BaseHTTPRequestHandler):
                     "name": "今彩539 API",
                     "endpoints": [
                         "/api/health",
+                        "/api/app/version",
                         "/api/539/latest",
                         "/api/539/daily_cash",
                         "/api/539/draws_synced",
@@ -255,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
                     ],
                 }
             )
+        if path == "/api/app/version":
+            return self.send_json(APP_VERSION)
         if path == "/api/health":
             return self.send_json({"ok": True, "timestamp": int(time.time() * 1000)})
 
