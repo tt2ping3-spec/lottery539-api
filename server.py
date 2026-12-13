@@ -269,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path, query = parsed.path.rstrip("/") or "/", parse_qs(parsed.query)
         if path.startswith("/api/") and path != "/api/health":
-ip = (self.headers.get("CF-Connecting-IP")
+                        ip = (self.headers.get("CF-Connecting-IP")
                   or self.headers.get("X-Forwarded-For")
                   or self.client_address[0])
             ip = ip.split(",")[0].strip()
