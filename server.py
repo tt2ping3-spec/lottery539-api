@@ -42,6 +42,26 @@ APP_VERSION = {
 }
 
 
+# Per-IP rate limit: at most RATE_LIMIT requests per RATE_WINDOW seconds
+# on /api/* (health checks exempt so Render probes never trip it).
+RATE_LIMIT = 60
+RATE_WINDOW = 60
+_rate_hits = {}
+_rate_lock = threading.Lock()
+
+
+def rate_limited(ip):
+    now = time.time()
+    with _rate_lock:
+        hits = [t for t in _rate_hits.get(ip, []) if now - t < RATE_WINDOW]
+        if len(hits) >= RATE_LIMIT:
+            _rate_hits[ip] = hits
+            return True
+        hits.append(now)
+        _rate_hits[ip] = hits
+        return False
+
+
 def fetch(url, accept="text/html,application/xhtml+xml"):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
     with urllib.request.urlopen(req, timeout=12) as resp:
@@ -248,6 +268,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path, query = parsed.path.rstrip("/") or "/", parse_qs(parsed.query)
+        if path.startswith("/api/") and path != "/api/health":
+            ip = (self.headers.get("X-Forwarded-For") or self.client_address[0])
+            ip = ip.split(",")[0].strip()
+            if rate_limited(ip):
+                return self.send_json(
+                    {"error": "too many requests", "retryAfterSeconds": RATE_WINDOW},
+                    429,
+                )
 
         if path == "/":
             return self.send_json(
