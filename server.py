@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 TAIPEI = ZoneInfo("Asia/Taipei")
 BASE = Path(__file__).resolve().parent
 CACHE_FILE = BASE / "cache.json"
+HISTORY_FILE = BASE / "history.json"
 UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
@@ -114,8 +115,7 @@ def plausible_draw(draw, now=None):
         d = datetime.strptime(draw["date"], "%Y/%m/%d").date()
     except Exception:
         return False
-    if d.weekday() == 6:  # Sunday: no 539 draw
-        return False
+    # Note: Lunar New Year period has Sunday draws, so no weekday filter.
     expected = datetime.strptime(expected_draw_date(now), "%Y/%m/%d").date()
     return d <= expected
 
@@ -169,6 +169,17 @@ class Store:
             self.draws = data.get("draws", [])
             self.updated_at = data.get("updatedAt", 0) / 1000
             self.source = data.get("source", "cache")
+        except Exception:
+            pass
+        # Bundled history (2025/01/01 onward, boss request 2026-12-15):
+        # merge under cache so fresher records win per date.
+        try:
+            hist = json.loads(HISTORY_FILE.read_text("utf-8")).get("draws", [])
+            merged = {d["date"]: d for d in hist if plausible_draw(d)}
+            for d in self.draws:
+                if plausible_draw(d):
+                    merged[d["date"]] = {**merged.get(d["date"], {}), **d}
+            self.draws = sorted(merged.values(), key=lambda d: d["date"], reverse=True)
         except Exception:
             pass
 
