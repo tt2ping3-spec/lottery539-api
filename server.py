@@ -27,7 +27,6 @@ CACHE_FILE = BASE / "cache.json"
 UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
-PILIO_URL = "https://www.pilio.idv.tw/lto539/list.asp"
 BACKUP_URL = os.environ.get(
     "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
 )
@@ -104,29 +103,21 @@ def parse_lottery_com(html):
     return sorted(by_date.values(), key=lambda d: d["date"], reverse=True)
 
 
-def parse_pilio(html, year=None):
-    year = year or datetime.now(TAIPEI).year
-    text = strip_tags(html).replace("，", ",").replace("、", ",")
-    date_pattern = re.compile(r"(?<!\d)(0?[1-9]|1[0-2])\s*/\s*(0?[1-9]|[12]\d|3[01])(?=\s|$)")
-    matches = list(date_pattern.finditer(text))
-    draws = []
-    for i, match in enumerate(matches):
-        start = match.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        section = re.sub(r"^\s*\d{2}\s*\([^)]*\)\s*", " ", text[start:end])
-        numbers = [
-            int(n)
-            for n in re.findall(r"(?:^|\D)(0?[1-9]|[12]\d|3[0-9])(?=\D|$)", section)
-        ][:5]
-        if not valid_numbers(numbers):
-            continue
-        month, day = int(match.group(1)), int(match.group(2))
-        # January pages can still list late-December draws.
-        y = year - 1 if month == 12 and datetime.now(TAIPEI).month == 1 else year
-        draws.append({"date": f"{y}/{month:02d}/{day:02d}", "numbers": sorted(numbers)})
-    # de-dupe, newest first
-    by_date = {d["date"]: d for d in draws}
-    return sorted(by_date.values(), key=lambda d: d["date"], reverse=True)
+def plausible_draw(draw, now=None):
+    """Reject future / not-yet-drawn / Sunday entries.
+
+    2026-12-15 incident: pilio page layout change made the parser read
+    calendar-grid numbers as draws (12/15: 06-10, 12/16: 21-25,
+    Sunday 12/13: 21-25) before those draws existed.
+    """
+    try:
+        d = datetime.strptime(draw["date"], "%Y/%m/%d").date()
+    except Exception:
+        return False
+    if d.weekday() == 6:  # Sunday: no 539 draw
+        return False
+    expected = datetime.strptime(expected_draw_date(now), "%Y/%m/%d").date()
+    return d <= expected
 
 
 def fetch_backup(date_iso):
@@ -190,7 +181,6 @@ class Store:
             candidates, errors = [], []
             for name, fn in [
                 ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
-                ("pilio.idv.tw", lambda: parse_pilio(fetch(PILIO_URL))),
                 (
                     "taicai539-backup",
                     lambda: fetch_backup(expected_draw_date().replace("/", "-")),
@@ -208,7 +198,17 @@ class Store:
                 self.error = "; ".join(errors)
                 return
             # Merge every source; richer records (issue/head) win per date.
-            merged = {d["date"]: d for d in self.draws}
+            # Drop implausible entries (future/Sunday) from every source
+            # and from the existing cache.
+            candidates = [
+                (name, [d for d in draws if plausible_draw(d)])
+                for name, draws in candidates
+            ]
+            candidates = [(n, d) for n, d in candidates if d]
+            if not candidates:
+                self.error = "; ".join(errors) or "no plausible draws"
+                return
+            merged = {d["date"]: d for d in self.draws if plausible_draw(d)}
             for _name, draws in reversed(candidates):
                 for draw in draws:
                     prev = merged.get(draw["date"], {})
@@ -290,7 +290,6 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/539/daily_cash",
                         "/api/539/draws_synced",
                         "/api/539/lottery_com",
-                        "/api/539/pilio",
                         "/api/draws?date=YYYY-MM-DD",
                     ],
                 }
@@ -300,14 +299,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self.send_json({"ok": True, "timestamp": int(time.time() * 1000)})
 
-        if path in ("/api/539/lottery_com", "/api/539/pilio"):
+        if path == "/api/539/lottery_com":
             try:
-                if path.endswith("lottery_com"):
-                    draws, source = parse_lottery_com(fetch(LOTTERY_COM_URL)), "lottery.com.tw"
-                else:
-                    draws, source = parse_pilio(fetch(PILIO_URL)), "pilio.idv.tw"
+                draws, source = parse_lottery_com(fetch(LOTTERY_COM_URL)), "lottery.com.tw"
             except Exception as exc:  # noqa: BLE001
                 return self.send_json({"error": str(exc)}, 502)
+            draws = [d for d in draws if plausible_draw(d)]
             if not draws:
                 return self.send_json({"error": f"{source} returned no valid 539 draws"}, 502)
             return self.send_json({"draws": as_strings(draws), "source": source})
