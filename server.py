@@ -28,6 +28,7 @@ HISTORY_FILE = BASE / "history.json"
 UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
+AUZO_URL = "https://www.auzo.tw/daily539/list_{year}.html"
 BACKUP_URL = os.environ.get(
     "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
 )
@@ -120,6 +121,24 @@ def plausible_draw(draw, now=None):
     return d <= expected
 
 
+def parse_auzo(html):
+    """奧索樂透網 monthly list (boss approved second source 2026-12-15).
+    Only rows with issue + date + 大小順序 five numbers are accepted."""
+    text = re.sub(r"<script[\s\S]*?</script>", " ", html, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    pat = re.compile(
+        r"(\d{9})\s+(\d{4}-\d{2}-\d{2}).{0,40}?大小順序：\s*"
+        r"(\d{2})\s+(\d{2})\s+(\d{2})\s+(\d{2})\s+(\d{2})"
+    )
+    draws = []
+    for issue, date, *nums in pat.findall(text):
+        numbers = [int(n) for n in nums]
+        if len(set(numbers)) == 5 and all(1 <= n <= 39 for n in numbers):
+            draws.append({"issue": issue, "date": date.replace("-", "/"), "numbers": numbers})
+    return draws
+
+
 def fetch_backup(date_iso):
     url = f"{BACKUP_URL}?date={date_iso}&_={int(time.time() * 1000)}"
     payload = json.loads(fetch(url, accept="application/json"))
@@ -192,6 +211,7 @@ class Store:
             candidates, errors = [], []
             for name, fn in [
                 ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
+                ("auzo.tw", lambda: parse_auzo(fetch(AUZO_URL.format(year=datetime.now(TAIPEI).year)))),
                 (
                     "taicai539-backup",
                     lambda: fetch_backup(expected_draw_date().replace("/", "-")),
