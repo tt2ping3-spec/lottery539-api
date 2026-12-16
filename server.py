@@ -29,6 +29,7 @@ UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
 AUZO_URL = "https://www.auzo.tw/daily539/list_{year}.html"
+LOTTO8_URL = "https://www.lotto-8.com/listlto539bbk.asp"
 BACKUP_URL = os.environ.get(
     "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
 )
@@ -139,6 +140,30 @@ def parse_auzo(html):
     return draws
 
 
+def parse_lotto8(html):
+    """樂透雲 lotto-8.com recent draws (boss approved third source 2026-12-16;
+    updates faster than lottery.com.tw / auzo on draw night).
+    Rows are date + weekday + five comma-separated numbers; no issue/head,
+    richer sources fill those in on merge. Future dates are filtered by
+    plausible_draw in Store.refresh."""
+    text = re.sub(r"<script[\s\S]*?</script>", " ", html, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text).replace("&nbsp;", " ")
+    text = re.sub(r"\s+", " ", text)
+    pat = re.compile(
+        r"(\d{4})\s+(\d{1,2})/(\d{1,2})\s*\([一二三四五六日]\)\s*"
+        r"(\d{2})\s*,\s*(\d{2})\s*,\s*(\d{2})\s*,\s*(\d{2})\s*,\s*(\d{2})"
+    )
+    draws = []
+    for year, month, day, *nums in pat.findall(text):
+        numbers = [int(n) for n in nums]
+        if valid_numbers(numbers):
+            draws.append({
+                "date": f"{year}/{int(month):02d}/{int(day):02d}",
+                "numbers": sorted(numbers),
+            })
+    return draws
+
+
 def fetch_backup(date_iso):
     url = f"{BACKUP_URL}?date={date_iso}&_={int(time.time() * 1000)}"
     payload = json.loads(fetch(url, accept="application/json"))
@@ -212,6 +237,7 @@ class Store:
             for name, fn in [
                 ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
                 ("auzo.tw", lambda: parse_auzo(fetch(AUZO_URL.format(year=datetime.now(TAIPEI).year)))),
+                ("lotto-8.com", lambda: parse_lotto8(fetch(LOTTO8_URL))),
                 (
                     "taicai539-backup",
                     lambda: fetch_backup(expected_draw_date().replace("/", "-")),
