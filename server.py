@@ -35,11 +35,11 @@ BACKUP_URL = os.environ.get(
 
 # App version config served at /api/app/version for in-app update prompts.
 APP_VERSION = {
-    "latestVersionCode": 46,
-    "latestVersionName": "1.2.0",
+    "latestVersionCode": 47,
+    "latestVersionName": "1.2.1",
     "minimumVersionCode": 45,
     "updateUrl": "https://play.google.com/store/apps/details?id=com.lottery539.app",
-    "message": "新增版本更新提示與穩定性改善",
+    "message": "組合查詢分組顯示、頻率 ALL、未開獎資料擋門與穩定性改善",
 }
 
 
