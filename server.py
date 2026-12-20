@@ -28,7 +28,6 @@ HISTORY_FILE = BASE / "history.json"
 UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
-AUZO_URL = "https://www.auzo.tw/daily539/list_{year}.html"
 LOTTO8_URL = "https://www.lotto-8.com/listlto539bbk.asp"
 WINGCHAN_URL = "https://apps.wingchan.net/android/539/xml/latest_v2.xml"
 BACKUP_URL = os.environ.get(
@@ -123,27 +122,9 @@ def plausible_draw(draw, now=None):
     return d <= expected
 
 
-def parse_auzo(html):
-    """奧索樂透網 monthly list (boss approved second source 2026-12-15).
-    Only rows with issue + date + 大小順序 five numbers are accepted."""
-    text = re.sub(r"<script[\s\S]*?</script>", " ", html, flags=re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text)
-    pat = re.compile(
-        r"(\d{9})\s+(\d{4}-\d{2}-\d{2}).{0,40}?大小順序：\s*"
-        r"(\d{2})\s+(\d{2})\s+(\d{2})\s+(\d{2})\s+(\d{2})"
-    )
-    draws = []
-    for issue, date, *nums in pat.findall(text):
-        numbers = [int(n) for n in nums]
-        if len(set(numbers)) == 5 and all(1 <= n <= 39 for n in numbers):
-            draws.append({"issue": issue, "date": date.replace("-", "/"), "numbers": numbers})
-    return draws
-
-
 def parse_lotto8(html):
     """樂透雲 lotto-8.com recent draws (boss approved third source 2026-12-16;
-    updates faster than lottery.com.tw / auzo on draw night).
+    updates faster than lottery.com.tw on draw night).
     Rows are date + weekday + five comma-separated numbers; no issue/head,
     richer sources fill those in on merge. Future dates are filtered by
     plausible_draw in Store.refresh."""
@@ -263,7 +244,6 @@ class Store:
             for name, fn in [
                 ("wingchan.net", lambda: parse_wingchan(fetch(WINGCHAN_URL))),
                 ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
-                ("auzo.tw", lambda: parse_auzo(fetch(AUZO_URL.format(year=datetime.now(TAIPEI).year)))),
                 ("lotto-8.com", lambda: parse_lotto8(fetch(LOTTO8_URL))),
                 (
                     "taicai539-backup",
