@@ -30,9 +30,6 @@ UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
 LOTTO8_URL = "https://www.lotto-8.com/listlto539bbk.asp"
 WINGCHAN_URL = "https://apps.wingchan.net/android/539/xml/latest_v2.xml"
-BACKUP_URL = os.environ.get(
-    "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
-)
 
 # App version config served at /api/app/version for in-app update prompts.
 APP_VERSION = {
@@ -171,31 +168,6 @@ def parse_wingchan(xml):
     return draws
 
 
-def fetch_backup(date_iso):
-    url = f"{BACKUP_URL}?date={date_iso}&_={int(time.time() * 1000)}"
-    payload = json.loads(fetch(url, accept="application/json"))
-    draws = []
-    for row in payload.get("data", []) if isinstance(payload, dict) else []:
-        m = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", str(row.get("開獎日期", "")).strip())
-        if not m:
-            continue
-        numbers = []
-        for i in range(1, 6):
-            try:
-                numbers.append(int(str(row.get(f"號碼{i}", ""))))
-            except ValueError:
-                numbers = []
-                break
-        if not valid_numbers(numbers):
-            continue
-        draws.append(
-            {
-                "issue": str(row.get("期別", "")) or None,
-                "date": f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}",
-                "numbers": sorted(numbers),
-            }
-        )
-    return draws
 
 
 def expected_draw_date(now=None):
@@ -245,10 +217,6 @@ class Store:
                 ("wingchan.net", lambda: parse_wingchan(fetch(WINGCHAN_URL))),
                 ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
                 ("lotto-8.com", lambda: parse_lotto8(fetch(LOTTO8_URL))),
-                (
-                    "taicai539-backup",
-                    lambda: fetch_backup(expected_draw_date().replace("/", "-")),
-                ),
             ]:
                 try:
                     draws = fn()
