@@ -30,6 +30,7 @@ UA = "Mozilla/5.0 (compatible; Lottery539App/1.0)"
 LOTTERY_COM_URL = "https://www.lottery.com.tw/l539?c=list"
 AUZO_URL = "https://www.auzo.tw/daily539/list_{year}.html"
 LOTTO8_URL = "https://www.lotto-8.com/listlto539bbk.asp"
+WINGCHAN_URL = "https://apps.wingchan.net/android/539/xml/latest_v2.xml"
 BACKUP_URL = os.environ.get(
     "LOTTERY539_BACKUP_URL", "https://taicai539-hzlqht4n.manus.space/api/draws"
 )
@@ -164,6 +165,31 @@ def parse_lotto8(html):
     return draws
 
 
+def parse_wingchan(xml):
+    """台灣樂透今 App 公開 XML（boss 核准第四來源 2026-12-20）。
+    <dw><dd>期別|日期</dd><b>五碼</b><sb>開出順序</sb><w>頭獎注數|...</w>
+    只接受期別+日期+五碼完整者；未來日期由 plausible_draw 擋門。"""
+    draws = []
+    pat = re.compile(
+        r"<dd>(\d{9})\|(\d{4})-(\d{2})-(\d{2})</dd>\s*"
+        r"<b>(\d{1,2})\|(\d{1,2})\|(\d{1,2})\|(\d{1,2})\|(\d{1,2})</b>"
+        r"(?:\s*<sb>[^<]*</sb>)?(?:\s*<w>(\d+)\|[^<]*</w>)?"
+    )
+    for issue, year, month, day, *rest in pat.findall(xml):
+        numbers = [int(n) for n in rest[:5]]
+        if not valid_numbers(numbers):
+            continue
+        draw = {
+            "issue": issue,
+            "date": f"{year}/{month}/{day}",
+            "numbers": sorted(numbers),
+        }
+        if rest[5]:
+            draw["head"] = {"amount": 8000000, "count": int(rest[5])}
+        draws.append(draw)
+    return draws
+
+
 def fetch_backup(date_iso):
     url = f"{BACKUP_URL}?date={date_iso}&_={int(time.time() * 1000)}"
     payload = json.loads(fetch(url, accept="application/json"))
@@ -235,6 +261,7 @@ class Store:
                 return
             candidates, errors = [], []
             for name, fn in [
+                ("wingchan.net", lambda: parse_wingchan(fetch(WINGCHAN_URL))),
                 ("lottery.com.tw", lambda: parse_lottery_com(fetch(LOTTERY_COM_URL))),
                 ("auzo.tw", lambda: parse_auzo(fetch(AUZO_URL.format(year=datetime.now(TAIPEI).year)))),
                 ("lotto-8.com", lambda: parse_lotto8(fetch(LOTTO8_URL))),
