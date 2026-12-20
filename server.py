@@ -41,6 +41,20 @@ APP_VERSION = {
 }
 
 
+# App announcement served at /api/app/announcement; the app shows it as a
+# popup on launch. To publish: set active True, bump id, edit title/body
+# (optional url adds a link button), then deploy. Users who tapped 知道了
+# won't see the same id again. (boss requested 2026-12-20, replacing the
+# in-app version comparison.)
+ANNOUNCEMENT = {
+    "id": 1,
+    "active": False,
+    "title": "公告",
+    "body": "",
+    "url": "",
+    "updatedAt": "2026-12-20",
+}
+
 # Per-IP rate limit: at most RATE_LIMIT requests per RATE_WINDOW seconds
 # on /api/* (health checks exempt so Render probes never trip it).
 RATE_LIMIT = 60
@@ -318,6 +332,7 @@ class Handler(BaseHTTPRequestHandler):
                     "endpoints": [
                         "/api/health",
                         "/api/app/version",
+                        "/api/app/announcement",
                         "/api/539/latest",
                         "/api/539/daily_cash",
                         "/api/539/draws_synced",
@@ -328,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/app/version":
             return self.send_json(APP_VERSION)
+        if path == "/api/app/announcement":
+            return self.send_json(ANNOUNCEMENT)
         if path == "/api/health":
             return self.send_json({"ok": True, "timestamp": int(time.time() * 1000)})
 
