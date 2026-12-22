@@ -260,6 +260,37 @@ class Store:
                     prev = merged.get(draw["date"], {})
                     merged[draw["date"]] = {**prev, **{k: v for k, v in draw.items() if v}}
             self.draws = sorted(merged.values(), key=lambda d: d["date"], reverse=True)
+            # Issue sanity (2026-12-22): wingchan once published the
+            # previous issue number for a new draw (115000306 repeated
+            # for 2026-12-21, correct 115000307) and the merge let the
+            # first source win. Walk chronologically; an issue that does
+            # not increase is replaced by another source's issue for the
+            # same date when that one increases, else previous + 1.
+            alt_issues = {}
+            for _name, draws in candidates:
+                for draw in draws:
+                    if draw.get("issue"):
+                        alt_issues.setdefault(draw["date"], []).append(draw["issue"])
+            prev_issue = None
+            for draw in reversed(self.draws):
+                issue = draw.get("issue")
+                try:
+                    issue_int = int(issue) if issue else None
+                except (TypeError, ValueError):
+                    issue_int = None
+                if prev_issue is not None and (issue_int is None or issue_int <= prev_issue):
+                    fixed = None
+                    for alt in alt_issues.get(draw["date"], []):
+                        try:
+                            if int(alt) > prev_issue:
+                                fixed = int(alt)
+                                break
+                        except (TypeError, ValueError):
+                            continue
+                    issue_int = fixed if fixed is not None else prev_issue + 1
+                    draw["issue"] = str(issue_int)
+                if issue_int is not None:
+                    prev_issue = issue_int
             self.source = candidates[0][0]
             self.updated_at = time.time()
             self.error = "; ".join(errors) or None
