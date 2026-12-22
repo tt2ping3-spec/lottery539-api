@@ -195,96 +195,6 @@ def expected_draw_date(now=None):
     return candidate.strftime("%Y/%m/%d")
 
 
-# --- Expo push notifications (boss 2026-12-22) ---
-# App registers its Expo push token when the user enables 開獎通知.
-# When refresh() first sees a new latest draw date, push the numbers to
-# every registered token via Expo's push service. Tokens live in memory
-# plus a local file; Render's filesystem is ephemeral, so the app
-# re-registers on every launch while the toggle is on.
-PUSH_TOKENS_FILE = BASE / "push_tokens.json"
-EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
-_push_lock = threading.Lock()
-_push_tokens = set()
-try:
-    _push_tokens = set(json.loads(PUSH_TOKENS_FILE.read_text("utf-8")))
-except Exception:
-    pass
-_last_pushed_date = None
-
-
-def _save_push_tokens():
-    try:
-        PUSH_TOKENS_FILE.write_text(json.dumps(sorted(_push_tokens)), "utf-8")
-    except Exception:
-        pass
-
-
-def register_push_token(token):
-    if not isinstance(token, str) or not re.fullmatch(r"ExponentPushToken\[[A-Za-z0-9_-]+\]", token):
-        return False
-    with _push_lock:
-        _push_tokens.add(token)
-        _save_push_tokens()
-    return True
-
-
-def unregister_push_token(token):
-    with _push_lock:
-        _push_tokens.discard(token)
-        _save_push_tokens()
-    return True
-
-
-def send_draw_push(draw):
-    """Push the new draw to all registered tokens (background thread)."""
-    global _last_pushed_date
-    with _push_lock:
-        if _last_pushed_date == draw["date"]:
-            return
-        _last_pushed_date = draw["date"]
-        tokens = sorted(_push_tokens)
-    if not tokens:
-        return
-    numbers = "、".join(f"{n:02d}" for n in draw["numbers"])
-    messages = [
-        {
-            "to": token,
-            "title": f"今彩539 開獎：{numbers}",
-            "body": "打開 App 看開獎結果與對獎。",
-            "data": {"type": "draw-result", "date": draw["date"]},
-            "channelId": "draw-result",
-        }
-        for token in tokens
-    ]
-    # Expo accepts up to 100 messages per request.
-    for i in range(0, len(messages), 100):
-        chunk = messages[i:i + 100]
-        try:
-            req = urllib.request.Request(
-                EXPO_PUSH_URL,
-                data=json.dumps(chunk).encode("utf-8"),
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-            # Drop tokens Expo reports as no longer registered.
-            dead = [
-                chunk[j]["to"]
-                for j, ticket in enumerate(result.get("data", []))
-                if ticket.get("status") == "error"
-                and ticket.get("details", {}).get("error") == "DeviceNotRegistered"
-            ]
-            if dead:
-                with _push_lock:
-                    for token in dead:
-                        _push_tokens.discard(token)
-                    _save_push_tokens()
-        except Exception as exc:  # noqa: BLE001 - push must never break the API
-            print(f"[539] push send failed: {exc}")
-
-
-
 class Store:
     def __init__(self):
         self.lock = threading.Lock()
@@ -345,7 +255,6 @@ class Store:
             if not candidates:
                 self.error = "; ".join(errors) or "no plausible draws"
                 return
-            previous_latest_date = self.draws[0]["date"] if self.draws else None
             merged = {d["date"]: d for d in self.draws if plausible_draw(d)}
             for _name, draws in reversed(candidates):
                 for draw in draws:
@@ -400,9 +309,6 @@ class Store:
                 )
             except Exception:
                 pass
-            # New draw arrived: push it to registered app tokens.
-            if self.draws and previous_latest_date and self.draws[0]["date"] > previous_latest_date:
-                threading.Thread(target=send_draw_push, args=(dict(self.draws[0]),), daemon=True).start()
 
 
 STORE = Store()
@@ -433,32 +339,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization")
         self.end_headers()
-
-    def do_POST(self):
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
-        if path not in ("/api/push/register", "/api/push/unregister"):
-            return self.send_json({"error": "not found"}, 404)
-        ip = (self.headers.get("CF-Connecting-IP")
-              or self.headers.get("X-Forwarded-For")
-              or self.client_address[0])
-        if rate_limited(ip.split(",")[0].strip()):
-            return self.send_json({"error": "too many requests", "retryAfterSeconds": RATE_WINDOW}, 429)
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(min(length, 4096)).decode("utf-8"))
-            token = body.get("token")
-        except Exception:
-            return self.send_json({"error": "invalid body"}, 400)
-        if path == "/api/push/register":
-            if not register_push_token(token):
-                return self.send_json({"error": "invalid token"}, 400)
-            return self.send_json({"ok": True, "registered": len(_push_tokens)})
-        unregister_push_token(token)
-        return self.send_json({"ok": True, "registered": len(_push_tokens)})
 
     def do_GET(self):
         parsed = urlparse(self.path)
