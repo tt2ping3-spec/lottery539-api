@@ -47,12 +47,12 @@ APP_VERSION = {
 # won't see the same id again. (boss requested 2026-12-20, replacing the
 # in-app version comparison.)
 ANNOUNCEMENT = {
-    "id": 1,
-    "active": False,
+    "id": 2,
+    "active": True,
     "title": "公告",
-    "body": "",
-    "url": "",
-    "updatedAt": "2026-12-20",
+    "body": "開發者感謝您對APP的支持與使用，本APP目前已更新至V48版本，若你並非使用此版本可能造成開獎資料無法更新，建議您請至商店更新使用，謝謝。",
+    "url": "https://play.google.com/store/apps/details?id=com.lottery539.app",
+    "updatedAt": "2026-12-22",
 }
 
 # Per-IP rate limit: at most RATE_LIMIT requests per RATE_WINDOW seconds
