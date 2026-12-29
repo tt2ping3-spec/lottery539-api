@@ -33,11 +33,11 @@ WINGCHAN_URL = "https://apps.wingchan.net/android/539/xml/latest_v2.xml"
 
 # App version config served at /api/app/version for in-app update prompts.
 APP_VERSION = {
-    "latestVersionCode": 49,
-    "latestVersionName": "1.2.3",
+    "latestVersionCode": 50,
+    "latestVersionName": "1.2.4",
     "minimumVersionCode": 45,
     "updateUrl": "https://play.google.com/store/apps/details?id=com.lottery539.app",
-    "message": "組合查詢分組顯示、頻率 ALL、未開獎資料擋門與穩定性改善",
+    "message": "改善讀取延遲、歷史號碼本機保存、自選總和範圍調整",
 }
 
 # App announcement served at /api/app/announcement; the app shows it as a
@@ -46,12 +46,12 @@ APP_VERSION = {
 # won't see the same id again. (boss requested 2026-12-20, replacing the
 # in-app version comparison.)
 ANNOUNCEMENT = {
-    "id": 4,
+    "id": 5,
     "active": True,
     "title": "公告",
-    "body": "下次更新 改善讀取延遲，目前請等待延遲獎號，本App會持續優化，謝謝您長期支持。",
+    "body": "開發者感謝您對APP的支持與使用，本APP目前已更新至V50版本，改善讀取延遲，若你並非使用此版本可能造成開獎資料無法更新，建議您請至商店更新使用，謝謝。",
     "url": "https://play.google.com/store/apps/details?id=com.lottery539.app",
-    "updatedAt": "2026-12-27",
+    "updatedAt": "2026-12-29",
 }
 
 # Per-IP rate limit: at most RATE_LIMIT requests per RATE_WINDOW seconds
